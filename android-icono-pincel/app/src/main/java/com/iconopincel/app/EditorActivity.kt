@@ -2,12 +2,18 @@ package com.iconopincel.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaScannerConnection
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -26,6 +32,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 
 class EditorActivity : Activity() {
 
@@ -35,6 +42,7 @@ class EditorActivity : Activity() {
         const val EXTRA_INTENT_URI = "intent_uri"
         /** Opcional: paquete de la app destino (para mostrar su icono). */
         const val EXTRA_PKG = "pkg"
+        private const val REQ_STORAGE = 7
 
         private val PALETTE = intArrayOf(
             0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF5F6B76.toInt(), 0xFFB8C0C8.toInt(),
@@ -195,6 +203,21 @@ class EditorActivity : Activity() {
             setOnClickListener { applyIcon() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(18) })
 
+        // Guardar como imagen: para launchers que permiten cambiar el icono de
+        // cualquier acceso (p. ej. los de artifacts de Claude) con una imagen de la galería.
+        root.addView(Button(this).apply {
+            text = "Guardar imagen en la galería"
+            isAllCaps = false
+            setOnClickListener { saveToGallery() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) })
+        root.addView(TextView(this).apply {
+            text = "Para accesos que esta app no puede tocar (p. ej. artifacts añadidos por Claude): guarda la imagen y, " +
+                "en tu launcher, mantén pulsado el acceso → Editar → icono → elegir de la galería."
+            textSize = 12f
+            setTextColor(Color.rgb(0x52, 0x60, 0x6D))
+            setPadding(0, dp(4), 0, 0)
+        })
+
         setContentView(scroll)
 
         modes.setOnCheckedChangeListener { _, checkedId ->
@@ -323,6 +346,48 @@ class EditorActivity : Activity() {
         val bmp = canvasView.export(IconShortcuts.iconSize(this))
         val r = IconShortcuts.apply(this, targetId, label, target, bmp)
         Toast.makeText(this, r.message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun saveToGallery() {
+        if (!canvasView.hasContent) {
+            Toast.makeText(this, "El canvas está vacío: escribe o dibuja algo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_STORAGE)
+            return
+        }
+        val bmp = canvasView.export(512)
+        val name = (labelInput.text.toString().trim().ifEmpty { label }.ifEmpty { "icono" })
+            .replace(Regex("[^\\p{L}\\p{N} _-]"), "") + "_" + System.currentTimeMillis() / 1000
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "$name.png")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/IconoPincel")
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("sin acceso a la galería")
+                contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "IconoPincel")
+                dir.mkdirs()
+                val file = File(dir, "$name.png")
+                file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+            }
+            Toast.makeText(this, "Guardado en Imágenes/IconoPincel ($name.png)", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "No se pudo guardar: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) saveToGallery()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
