@@ -101,6 +101,7 @@ class MainActivity : Activity() {
 
         setContentView(root)
         loadData()
+        handleShare(intent)
     }
 
     override fun onResume() {
@@ -172,7 +173,9 @@ class MainActivity : Activity() {
             out.add(Row.Header("Crear acceso directo"))
             out.add(Row.Info("Android no deja leer los accesos directos que ya hay en la pantalla de inicio; " +
                 "créalos aquí de nuevo desde la app correspondiente y luego personaliza su icono."))
-            if (match("enlace web url")) out.add(Row.Web)
+            out.add(Row.Info("Accesos de Claude (artifacts) u otras webs: en Claude pulsa Compartir en el artifact y elige " +
+                "Icono Pincel, o copia su enlace y usa \"Enlace web\". Después quita el acceso antiguo de la pantalla de inicio."))
+            if (match("enlace web url claude artifact")) out.add(Row.Web)
             out.addAll(providers.filter { match(it.label) || match(it.appLabel) }.map { Row.Prov(it) })
         }
         rows = out
@@ -273,26 +276,71 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun askWebLink() {
+    /** Enlace compartido desde otra app (p. ej. "Compartir" de un artifact en Claude). */
+    private fun handleShare(i: Intent?) {
+        if (i?.action != Intent.ACTION_SEND) return
+        val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        val link = Regex("""https?://\S+""").find(text)?.value
+        if (link == null) { toast("No se encontró ningún enlace en lo compartido"); return }
+        val subject = i.getStringExtra(Intent.EXTRA_SUBJECT)
+            ?: i.getStringExtra(Intent.EXTRA_TITLE)
+            ?: text.replace(link, "").trim().lines().firstOrNull { it.isNotBlank() }?.take(40)
+            ?: ""
+        tabShortcuts = true
+        setIntent(Intent(this, MainActivity::class.java))
+        askWebLink(subject, link)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    private fun askWebLink(prefName: String = "", prefUrl: String = "") {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
-        val name = EditText(this).apply { hint = "Nombre" }
-        val url = EditText(this).apply { hint = "https://…"; inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT }
+        val name = EditText(this).apply { hint = "Nombre"; setText(prefName) }
+        val url = EditText(this).apply {
+            hint = "https://…"; setText(prefUrl)
+            inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT
+        }
         box.addView(name); box.addView(url)
         AlertDialog.Builder(this)
             .setTitle("Enlace web")
             .setView(box)
-            .setPositiveButton("Crear") { _, _ ->
+            .setPositiveButton("Siguiente") { _, _ ->
                 var u = url.text.toString().trim()
                 if (u.isEmpty()) return@setPositiveButton
                 if (!u.contains("://")) u = "https://$u"
                 val uri = Uri.parse(u)
                 val label = name.text.toString().trim().ifEmpty { uri.host ?: u }
-                val intent = Intent(Intent.ACTION_VIEW, uri)
-                val s = ShortcutStore.add(this, label, intent, letterIcon(label))
-                refresh()
-                openEditor(s.id, s.label, intent, null)
+                chooseOpener(label, uri)
             }
             .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Elige con qué app se abrirá el enlace (p. ej. la app de Claude o el navegador). */
+    private fun chooseOpener(label: String, uri: Uri) {
+        val view = Intent(Intent.ACTION_VIEW, uri)
+        val handlers = packageManager.queryIntentActivities(view, PackageManager.MATCH_ALL)
+            .distinctBy { it.activityInfo.packageName }
+            .filter { it.activityInfo.packageName != packageName }
+            .sortedByDescending { it.activityInfo.packageName.contains("anthropic") || it.activityInfo.packageName.contains("claude") }
+        val names = listOf("Predeterminado del sistema") + handlers.map { it.loadLabel(packageManager).toString() }
+        AlertDialog.Builder(this)
+            .setTitle("Abrir \"$label\" con…")
+            .setItems(names.toTypedArray()) { _, which ->
+                val intent = Intent(Intent.ACTION_VIEW, uri)
+                var orig: Bitmap = letterIcon(label)
+                if (which > 0) {
+                    val ai = handlers[which - 1].activityInfo
+                    intent.setPackage(ai.packageName)
+                    orig = IconShortcuts.drawableToBitmap(handlers[which - 1].loadIcon(packageManager), IconShortcuts.iconSize(this))
+                }
+                val s = ShortcutStore.add(this, label, intent, orig)
+                refresh()
+                openEditor(s.id, s.label, intent, intent.`package`)
+            }
             .show()
     }
 
