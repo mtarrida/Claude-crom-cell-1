@@ -7,7 +7,14 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- Apps que ofrecen "crear acceso directo" (contacto, marcado directo, rutas…) -->
+        <intent>
+            <action android:name="android.intent.action.CREATE_SHORTCUT" />
+        </intent>
     </queries>
+
+    <!-- Solo se pide si creas un acceso de "llamada directa" -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
 
     <application
         android:allowBackup="true"

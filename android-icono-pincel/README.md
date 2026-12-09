@@ -4,11 +4,18 @@ App Android para personalizar el icono de cualquier app de la pantalla de inicio
 con un dibujo a pincel o un texto.
 
 ## Qué hace
-1. **Elegir app**: lista de todas las apps del launcher (con buscador).
+1. **Elegir destino**:
+   - pestaña **Apps**: todas las apps del launcher (con buscador);
+   - pestaña **Accesos directos**: crea accesos desde las apps que lo ofrecen
+     (contacto, llamada/mensaje directo, rutas de Maps…) o un **enlace web**, y
+     personaliza su icono. Android no deja a una app normal leer los accesos que
+     ya hay en la pantalla de inicio (solo el launcher puede), por eso se recrean aquí.
 2. **Canvas cuadrado** (fondo transparente, se ve un damero):
    - **Texto**: se ajusta solo al canvas, Enter = nueva línea, interlineado pequeño,
-     4 tipografías. Opción **"Ajustar a formato cuadrado"**: estira el lado que se
-     queda corto para rellenar todo el canvas.
+     4 tipografías. Tres ajustes:
+     - *Proporcional*: sin deformar;
+     - *Formato cuadrado*: estira el bloque (el lado que se queda corto) a todo el canvas;
+     - *Súper ajuste*: cada línea se estira a todo el ancho y las líneas se reparten la altura.
    - **Dibujo**: pincel con grosor variable según la velocidad, entrada redondeada y
      salida afilada (estilo pincel asiático suave) y suavizado automático. Cada trazo
      guarda su color. Deshacer / borrar. Grosor ajustable.
@@ -28,5 +35,8 @@ distintivo en los accesos directos.
 Cada push que toque `android-icono-pincel/` compila el APK en GitHub Actions y lo publica
 en **Releases** del repositorio (`IconoPincel.apk`). Ábrelo desde el móvil e instálalo
 (permite "instalar apps desconocidas" para el navegador).
+
+El APK se firma con una clave fija (`app/iconopincel.keystore`) para que las versiones
+nuevas se instalen como actualización.
 
 Compilar en local: `./gradlew assembleRelease` (requiere Android SDK).

@@ -21,18 +21,25 @@ class IconCanvasView(context: Context) : View(context) {
 
     enum class Mode { TEXT, DRAW }
 
+    /**
+     * NORMAL: bloque proporcional centrado.
+     * SQUARE: el bloque entero se estira para rellenar el cuadrado.
+     * LINES:  súper ajuste, cada línea se estira a todo el ancho y las líneas
+     *         se reparten la altura (con un espaciado pequeño).
+     */
+    enum class TextFit { NORMAL, SQUARE, LINES }
+
     var mode = Mode.TEXT
 
     // ---- Texto ----
     var text: String = ""
-        set(value) { field = value; textPath = null; invalidate() }
+        set(value) { field = value; lines = null; invalidate() }
     var textColor: Int = Color.BLACK
         set(value) { field = value; invalidate() }
-    /** Estira el texto (sin mantener proporción) para rellenar todo el cuadrado. */
-    var stretchToSquare = false
+    var textFit = TextFit.NORMAL
         set(value) { field = value; invalidate() }
     var typeface: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-        set(value) { field = value; textPath = null; invalidate() }
+        set(value) { field = value; lines = null; invalidate() }
 
     // ---- Dibujo ----
     var brushColor: Int = Color.BLACK
@@ -55,9 +62,10 @@ class IconCanvasView(context: Context) : View(context) {
     private var strokeCache: Bitmap? = null
     private var strokeCacheValid = false
 
-    // Path del texto a tamaño de referencia + sus límites reales de glifo
-    private var textPath: Path? = null
-    private val textBounds = RectF()
+    /** Una línea de texto convertida en contorno a tamaño de referencia. */
+    private class TextLine(val path: Path, val bounds: RectF, val baselineY: Float, val advanceW: Float)
+
+    private var lines: List<TextLine>? = null
 
     val hasContent get() = text.isNotBlank() || strokes.isNotEmpty()
 
@@ -136,56 +144,88 @@ class IconCanvasView(context: Context) : View(context) {
     }
 
     /**
-     * Texto auto-ajustado: se convierte en contorno a un tamaño de referencia,
-     * se miden los límites reales de los glifos y se escala:
-     *  - normal: uniforme, centrado, con un pequeño margen
-     *  - estirado: X e Y por separado para rellenar todo el cuadrado
+     * Texto auto-ajustado: cada línea se convierte en contorno a un tamaño de
+     * referencia y se miden los límites reales de los glifos; luego se escala
+     * según [textFit].
      */
     private fun drawText(canvas: Canvas, size: Float) {
         if (text.isBlank()) return
-        val path = textPath ?: buildTextPath().also { textPath = it }
-        if (textBounds.width() <= 0f || textBounds.height() <= 0f) return
+        val ls = lines ?: buildLines().also { lines = it }
+        if (ls.isEmpty()) return
+        fillPaint.color = textColor
+
+        if (textFit == TextFit.LINES) {
+            // Cada línea ocupa todo el ancho; la altura se reparte entre líneas
+            val margin = size * 0.01f
+            val gap = if (ls.size > 1) size * 0.035f else 0f
+            val bandH = (size - 2 * margin - gap * (ls.size - 1)) / ls.size
+            val w = size - 2 * margin
+            for ((i, l) in ls.withIndex()) {
+                val m = Matrix()
+                m.postTranslate(-l.bounds.left, -l.bounds.top)
+                m.postScale(w / l.bounds.width(), bandH / l.bounds.height())
+                m.postTranslate(margin, margin + i * (bandH + gap))
+                val p = Path(l.path)
+                p.transform(m)
+                canvas.drawPath(p, fillPaint)
+            }
+            return
+        }
+
+        // Bloque completo (líneas centradas entre sí)
+        val maxW = ls.maxOf { it.advanceW }
+        val block = Path()
+        val bounds = RectF()
+        var first = true
+        for (l in ls) {
+            val dx = (maxW - l.advanceW) / 2f
+            val p = Path(l.path)
+            p.offset(dx, l.baselineY)
+            block.addPath(p)
+            val b = RectF(l.bounds)
+            b.offset(dx, l.baselineY)
+            if (first) { bounds.set(b); first = false } else bounds.union(b)
+        }
+        if (bounds.width() <= 0f || bounds.height() <= 0f) return
 
         val m = Matrix()
-        m.postTranslate(-textBounds.centerX(), -textBounds.centerY())
-        if (stretchToSquare) {
+        m.postTranslate(-bounds.centerX(), -bounds.centerY())
+        if (textFit == TextFit.SQUARE) {
             val avail = size * 0.98f
-            m.postScale(avail / textBounds.width(), avail / textBounds.height())
+            m.postScale(avail / bounds.width(), avail / bounds.height())
         } else {
             val avail = size * 0.90f
-            val k = min(avail / textBounds.width(), avail / textBounds.height())
+            val k = min(avail / bounds.width(), avail / bounds.height())
             m.postScale(k, k)
         }
         m.postTranslate(size / 2f, size / 2f)
-
-        val p = Path(path)
-        p.transform(m)
-        fillPaint.color = textColor
-        canvas.drawPath(p, fillPaint)
+        block.transform(m)
+        canvas.drawPath(block, fillPaint)
     }
 
-    private fun buildTextPath(): Path {
+    private fun buildLines(): List<TextLine> {
         val ref = 200f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = ref
             typeface = this@IconCanvasView.typeface
         }
-        val lines = text.trimEnd('\n', ' ').split('\n')
-        val widths = lines.map { paint.measureText(it) }
-        val maxW = widths.maxOrNull() ?: 0f
         // Interlineado pequeño: avance de línea = 0.92 x tamaño de letra
         val advance = ref * 0.92f
-        val out = Path()
-        val tmp = Path()
-        for ((i, line) in lines.withIndex()) {
-            if (line.isEmpty()) continue
-            val x = (maxW - widths[i]) / 2f
-            val y = i * advance
-            tmp.reset()
-            paint.getTextPath(line, 0, line.length, x, y, tmp)
-            out.addPath(tmp)
+        val out = ArrayList<TextLine>()
+        var row = 0
+        for (raw in text.trim('\n').split('\n')) {
+            val line = raw.trim()
+            if (line.isNotEmpty()) {
+                val p = Path()
+                paint.getTextPath(line, 0, line.length, 0f, 0f, p)
+                val b = RectF()
+                p.computeBounds(b, true)
+                if (b.width() > 0f && b.height() > 0f) {
+                    out.add(TextLine(p, b, row * advance, paint.measureText(line)))
+                }
+            }
+            row++
         }
-        out.computeBounds(textBounds, true)
         return out
     }
 

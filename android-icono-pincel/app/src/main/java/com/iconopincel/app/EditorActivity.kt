@@ -1,6 +1,9 @@
 package com.iconopincel.app
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -13,7 +16,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -28,8 +30,11 @@ import android.widget.Toast
 class EditorActivity : Activity() {
 
     companion object {
-        const val EXTRA_PKG = "pkg"
+        const val EXTRA_ID = "id"
         const val EXTRA_LABEL = "label"
+        const val EXTRA_INTENT_URI = "intent_uri"
+        /** Opcional: paquete de la app destino (para mostrar su icono). */
+        const val EXTRA_PKG = "pkg"
 
         private val PALETTE = intArrayOf(
             0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF5F6B76.toInt(), 0xFFB8C0C8.toInt(),
@@ -47,13 +52,22 @@ class EditorActivity : Activity() {
     private lateinit var colorPreview: View
     private val swatches = ArrayList<Pair<View, Int>>()
 
-    private var pkg = ""
+    private var targetId = ""
     private var label = ""
+    private var pkg: String? = null
+    private lateinit var target: Intent
+    private lateinit var labelInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pkg = intent.getStringExtra(EXTRA_PKG) ?: run { finish(); return }
-        label = intent.getStringExtra(EXTRA_LABEL) ?: pkg
+        targetId = intent.getStringExtra(EXTRA_ID) ?: run { finish(); return }
+        label = intent.getStringExtra(EXTRA_LABEL) ?: ""
+        pkg = intent.getStringExtra(EXTRA_PKG)
+        target = try {
+            Intent.parseUri(intent.getStringExtra(EXTRA_INTENT_URI), Intent.URI_INTENT_SCHEME)
+        } catch (e: Exception) {
+            finish(); return
+        }
         title = "Icono: $label"
 
         val scroll = ScrollView(this)
@@ -69,13 +83,17 @@ class EditorActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(10))
         }
-        val origIcon = try { packageManager.getApplicationIcon(pkg) } catch (e: Exception) { null }
-        header.addView(ImageView(this).apply { setImageDrawable(origIcon) }, LinearLayout.LayoutParams(dp(40), dp(40)))
-        header.addView(TextView(this).apply {
-            text = "  Original  →  tu icono"
-            textSize = 14f
-            setTextColor(Color.rgb(0x52, 0x60, 0x6D))
-        })
+        val origView = ImageView(this)
+        val savedOrig = IconShortcuts.originalIcon(this, targetId)
+        if (savedOrig != null) origView.setImageBitmap(savedOrig)
+        else pkg?.let { p -> try { origView.setImageDrawable(packageManager.getApplicationIcon(p)) } catch (e: Exception) {} }
+        header.addView(origView, LinearLayout.LayoutParams(dp(40), dp(40)))
+        labelInput = EditText(this).apply {
+            setText(label)
+            hint = "Nombre bajo el icono"
+            setSingleLine()
+        }
+        header.addView(labelInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
         root.addView(header)
 
         // Selector de modo
@@ -118,10 +136,22 @@ class EditorActivity : Activity() {
         }
         textPanel.addView(sectionTitle("Texto"))
         textPanel.addView(textInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        textPanel.addView(CheckBox(this).apply {
-            text = "Ajustar a formato cuadrado (estirar para rellenar todo el canvas)"
-            setOnCheckedChangeListener { _, checked -> canvasView.stretchToSquare = checked }
-        })
+        textPanel.addView(sectionTitle("Ajuste del texto"))
+        val fit = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val fitOptions = listOf(
+            IconCanvasView.TextFit.NORMAL to "Proporcional (sin deformar)",
+            IconCanvasView.TextFit.SQUARE to "Formato cuadrado: estirar el bloque a todo el canvas",
+            IconCanvasView.TextFit.LINES to "Súper ajuste: cada línea a todo el ancho"
+        )
+        for ((mode, name) in fitOptions) {
+            val rb = RadioButton(this).apply { id = View.generateViewId(); text = name; tag = mode }
+            fit.addView(rb)
+            if (mode == canvasView.textFit) rb.isChecked = true
+        }
+        fit.setOnCheckedChangeListener { g, checkedId ->
+            (g.findViewById<View>(checkedId)?.tag as? IconCanvasView.TextFit)?.let { canvasView.textFit = it }
+        }
+        textPanel.addView(fit)
         textPanel.addView(buildFontRow())
         root.addView(textPanel)
 
@@ -282,8 +312,16 @@ class EditorActivity : Activity() {
             Toast.makeText(this, "El canvas está vacío: escribe o dibuja algo", Toast.LENGTH_SHORT).show()
             return
         }
+        val newLabel = labelInput.text.toString().trim().ifEmpty { label }
+        if (newLabel != label && targetId.startsWith("sc_")) ShortcutStore.rename(this, targetId, newLabel)
+        label = newLabel
+        title = "Icono: $label"
+        if (target.action == Intent.ACTION_CALL &&
+            checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 1)
+        }
         val bmp = canvasView.export(IconShortcuts.iconSize(this))
-        val r = IconShortcuts.apply(this, pkg, label, bmp)
+        val r = IconShortcuts.apply(this, targetId, label, target, bmp)
         Toast.makeText(this, r.message, Toast.LENGTH_LONG).show()
     }
 

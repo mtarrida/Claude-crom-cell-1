@@ -11,15 +11,28 @@ android {
         applicationId = "com.iconopincel.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    // Clave fija incluida en el proyecto (app personal) para que cada APK nuevo
+    // se instale como actualización del anterior.
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("iconopincel.keystore")
+            storePassword = "iconopincel"
+            keyAlias = "iconopincel"
+            keyPassword = "iconopincel"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Firmado con la clave debug para que el APK sea instalable directamente.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("fixed")
+        }
+        debug {
+            signingConfig = signingConfigs.getByName("fixed")
         }
     }
 

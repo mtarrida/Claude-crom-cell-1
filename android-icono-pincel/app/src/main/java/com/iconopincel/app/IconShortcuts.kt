@@ -14,11 +14,14 @@ import java.io.File
 /**
  * Android no permite que una app cambie el icono de OTRA app.
  * Lo que sí permite es crear en la pantalla de inicio un acceso directo
- * ("pinned shortcut") con el icono y el nombre que queramos, que abre esa app.
+ * ("pinned shortcut") con el icono y el nombre que queramos.
+ *
+ * Cada destino (una app o un acceso directo) se identifica con un id de shortcut:
+ *  - apps:              "icon_<paquete>"
+ *  - accesos directos:  "sc_<n>" (ver [ShortcutStore])
  *
  * - Aplicar:   crea (o actualiza si ya existe) el acceso directo con el icono dibujado.
- * - Restaurar: el mismo acceso directo vuelve a mostrar el icono original de la app
- *              (conserva su posición en la pantalla de inicio).
+ * - Restaurar: el mismo acceso directo vuelve a mostrar el icono original.
  * - Quitar:    desactiva el acceso directo (el launcher lo elimina o lo atenúa).
  */
 object IconShortcuts {
@@ -30,22 +33,31 @@ object IconShortcuts {
 
     private fun sm(ctx: Context) = ctx.getSystemService(ShortcutManager::class.java)
 
-    fun shortcutId(pkg: String) = "icon_$pkg"
+    fun appId(pkg: String) = "icon_$pkg"
 
-    private fun customFile(ctx: Context, pkg: String): File =
-        File(File(ctx.filesDir, "icons").apply { mkdirs() }, "$pkg.png")
+    private fun dir(ctx: Context) = File(ctx.filesDir, "icons").apply { mkdirs() }
+    private fun customFile(ctx: Context, id: String) = File(dir(ctx), "$id.png")
+    private fun originalFile(ctx: Context, id: String) = File(dir(ctx), "orig_$id.png")
 
-    /** Icono personalizado guardado (el que está aplicado ahora), o null. */
-    fun customIcon(ctx: Context, pkg: String): Bitmap? {
-        val f = customFile(ctx, pkg)
-        return if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+    /** Icono personalizado aplicado ahora, o null. */
+    fun customIcon(ctx: Context, id: String): Bitmap? = load(customFile(ctx, id))
+    fun hasCustomIcon(ctx: Context, id: String) = customFile(ctx, id).exists()
+
+    /** Icono original guardado (solo para accesos directos). */
+    fun originalIcon(ctx: Context, id: String): Bitmap? = load(originalFile(ctx, id))
+    fun saveOriginalIcon(ctx: Context, id: String, bmp: Bitmap) = save(originalFile(ctx, id), bmp)
+
+    fun deleteFiles(ctx: Context, id: String) {
+        customFile(ctx, id).delete()
+        originalFile(ctx, id).delete()
     }
 
-    fun hasCustomIcon(ctx: Context, pkg: String) = customFile(ctx, pkg).exists()
+    private fun load(f: File): Bitmap? = if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+    private fun save(f: File, bmp: Bitmap) = f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
 
-    /** ¿Hay un acceso directo nuestro activo en la pantalla de inicio para esta app? */
-    fun isPinned(ctx: Context, pkg: String): Boolean = try {
-        sm(ctx).pinnedShortcuts.any { it.id == shortcutId(pkg) && it.isEnabled }
+    /** ¿Hay un acceso directo nuestro activo en la pantalla de inicio con este id? */
+    fun isPinned(ctx: Context, id: String): Boolean = try {
+        sm(ctx).pinnedShortcuts.any { it.id == id && it.isEnabled }
     } catch (e: Exception) {
         false
     }
@@ -56,46 +68,53 @@ object IconShortcuts {
         return max.coerceIn(192, 384)
     }
 
-    fun apply(ctx: Context, pkg: String, label: String, icon: Bitmap): Result {
-        val r = pin(ctx, pkg, label, icon, isRestore = false)
-        if (r is Result.Ok) {
-            customFile(ctx, pkg).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    fun appLaunchIntent(ctx: Context, pkg: String): Intent? =
+        ctx.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+            action = Intent.ACTION_MAIN
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
-        return r
-    }
 
-    fun restore(ctx: Context, pkg: String, label: String, original: Drawable): Result {
-        val size = iconSize(ctx)
+    fun drawableToBitmap(d: Drawable, size: Int): Bitmap {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        original.setBounds(0, 0, size, size)
-        original.draw(c)
-        val r = pin(ctx, pkg, label, bmp, isRestore = true)
-        if (r is Result.Ok) customFile(ctx, pkg).delete()
+        d.setBounds(0, 0, size, size)
+        d.draw(c)
+        return bmp
+    }
+
+    fun apply(ctx: Context, id: String, label: String, intent: Intent, icon: Bitmap): Result {
+        val r = pin(ctx, id, label, intent, icon, isRestore = false)
+        if (r is Result.Ok) save(customFile(ctx, id), icon)
         return r
     }
 
-    fun remove(ctx: Context, pkg: String): Result {
+    fun restore(ctx: Context, id: String, label: String, intent: Intent, original: Bitmap): Result {
+        val r = pin(ctx, id, label, intent, original, isRestore = true)
+        if (r is Result.Ok) customFile(ctx, id).delete()
+        return r
+    }
+
+    fun remove(ctx: Context, id: String): Result {
         return try {
-            sm(ctx).disableShortcuts(listOf(shortcutId(pkg)), "Acceso directo eliminado")
-            customFile(ctx, pkg).delete()
+            sm(ctx).disableShortcuts(listOf(id), "Acceso directo eliminado")
+            customFile(ctx, id).delete()
             Result.Ok("Acceso directo quitado. Si tu launcher lo deja gris, mantenlo pulsado y elimínalo.")
         } catch (e: Exception) {
             Result.Error("No se pudo quitar: ${e.message}")
         }
     }
 
-    private fun pin(ctx: Context, pkg: String, label: String, icon: Bitmap, isRestore: Boolean): Result {
+    private fun pin(ctx: Context, id: String, label: String, intent: Intent, icon: Bitmap, isRestore: Boolean): Result {
         val manager = sm(ctx)
-        val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
-            ?: return Result.Error("Esta app no se puede abrir desde un acceso directo")
-        launch.action = Intent.ACTION_MAIN
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        val launch = Intent(intent)
+        // ShortcutInfo exige una acción en el intent
+        if (launch.action == null) launch.action = if (launch.data != null) Intent.ACTION_VIEW else Intent.ACTION_MAIN
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        val id = shortcutId(pkg)
+        val name = label.ifBlank { "Acceso" }
         val info = ShortcutInfo.Builder(ctx, id)
-            .setShortLabel(label.ifBlank { pkg })
-            .setLongLabel(label.ifBlank { pkg })
+            .setShortLabel(name)
+            .setLongLabel(name)
             .setIcon(Icon.createWithBitmap(icon))
             .setIntent(launch)
             .build()
