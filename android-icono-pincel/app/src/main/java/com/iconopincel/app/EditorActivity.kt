@@ -1,0 +1,291 @@
+package com.iconopincel.app
+
+import android.app.Activity
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+
+class EditorActivity : Activity() {
+
+    companion object {
+        const val EXTRA_PKG = "pkg"
+        const val EXTRA_LABEL = "label"
+
+        private val PALETTE = intArrayOf(
+            0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF5F6B76.toInt(), 0xFFB8C0C8.toInt(),
+            0xFFC8102E.toInt(), 0xFFE8542F.toInt(), 0xFFF2A900.toInt(), 0xFFFFD92E.toInt(),
+            0xFF7CB342.toInt(), 0xFF1E8E3E.toInt(), 0xFF00897B.toInt(), 0xFF26C6DA.toInt(),
+            0xFF1E88E5.toInt(), 0xFF283593.toInt(), 0xFF7B1FA2.toInt(), 0xFFE91E63.toInt(),
+            0xFF8D5524.toInt(), 0xFF3E2723.toInt()
+        )
+    }
+
+    private lateinit var canvasView: IconCanvasView
+    private lateinit var textPanel: LinearLayout
+    private lateinit var drawPanel: LinearLayout
+    private lateinit var textInput: EditText
+    private lateinit var colorPreview: View
+    private val swatches = ArrayList<Pair<View, Int>>()
+
+    private var pkg = ""
+    private var label = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pkg = intent.getStringExtra(EXTRA_PKG) ?: run { finish(); return }
+        label = intent.getStringExtra(EXTRA_LABEL) ?: pkg
+        title = "Icono: $label"
+
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+        scroll.addView(root)
+
+        // Cabecera: icono original + nombre
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val origIcon = try { packageManager.getApplicationIcon(pkg) } catch (e: Exception) { null }
+        header.addView(ImageView(this).apply { setImageDrawable(origIcon) }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        header.addView(TextView(this).apply {
+            text = "  Original  →  tu icono"
+            textSize = 14f
+            setTextColor(Color.rgb(0x52, 0x60, 0x6D))
+        })
+        root.addView(header)
+
+        // Selector de modo
+        val modes = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val rbText = RadioButton(this).apply { id = View.generateViewId(); text = "Texto"; textSize = 16f }
+        val rbDraw = RadioButton(this).apply { id = View.generateViewId(); text = "Dibujo"; textSize = 16f }
+        modes.addView(rbText)
+        modes.addView(rbDraw, RadioGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(24) })
+        root.addView(modes)
+
+        // Canvas cuadrado
+        canvasView = IconCanvasView(this)
+        root.addView(canvasView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8); bottomMargin = dp(10)
+        })
+        canvasView.setOnClickListener {
+            if (canvasView.mode == IconCanvasView.Mode.TEXT) focusText()
+        }
+
+        // Colores
+        root.addView(sectionTitle("Color"))
+        root.addView(buildPalette())
+        root.addView(buildHueBar())
+
+        // Panel de texto
+        textPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textInput = EditText(this).apply {
+            hint = "Escribe el texto (Enter = nueva línea)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            isSingleLine = false
+            minLines = 2
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { canvasView.text = s?.toString() ?: "" }
+            })
+        }
+        textPanel.addView(sectionTitle("Texto"))
+        textPanel.addView(textInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        textPanel.addView(CheckBox(this).apply {
+            text = "Ajustar a formato cuadrado (estirar para rellenar todo el canvas)"
+            setOnCheckedChangeListener { _, checked -> canvasView.stretchToSquare = checked }
+        })
+        textPanel.addView(buildFontRow())
+        root.addView(textPanel)
+
+        // Panel de dibujo
+        drawPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        drawPanel.addView(sectionTitle("Grosor del pincel"))
+        drawPanel.addView(SeekBar(this).apply {
+            max = 40
+            progress = 12
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    canvasView.brushWidth = (p + 2) / 300f
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+        canvasView.brushWidth = 14 / 300f
+        val drawButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        drawButtons.addView(Button(this).apply { text = "Deshacer"; isAllCaps = false; setOnClickListener { canvasView.undo() } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        drawButtons.addView(Button(this).apply { text = "Borrar dibujo"; isAllCaps = false; setOnClickListener { canvasView.clearDrawing() } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        drawPanel.addView(drawButtons)
+        drawPanel.addView(TextView(this).apply {
+            text = "Cada trazo usa el color seleccionado en ese momento. El trazo se suaviza solo."
+            textSize = 12f
+            setTextColor(Color.rgb(0x52, 0x60, 0x6D))
+        })
+        root.addView(drawPanel)
+
+        // Aplicar
+        root.addView(Button(this).apply {
+            text = "Aplicar como icono"
+            isAllCaps = false
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat(); setColor(Color.rgb(0x1F, 0x29, 0x33))
+            }
+            setOnClickListener { applyIcon() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(18) })
+
+        setContentView(scroll)
+
+        modes.setOnCheckedChangeListener { _, checkedId ->
+            setMode(if (checkedId == rbDraw.id) IconCanvasView.Mode.DRAW else IconCanvasView.Mode.TEXT)
+        }
+        rbText.isChecked = true
+        setMode(IconCanvasView.Mode.TEXT)
+    }
+
+    private fun setMode(mode: IconCanvasView.Mode) {
+        canvasView.mode = mode
+        textPanel.visibility = if (mode == IconCanvasView.Mode.TEXT) View.VISIBLE else View.GONE
+        drawPanel.visibility = if (mode == IconCanvasView.Mode.DRAW) View.VISIBLE else View.GONE
+        if (mode == IconCanvasView.Mode.DRAW) {
+            val imm = getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(textInput.windowToken, 0)
+            textInput.clearFocus()
+        }
+        refreshSwatches()
+    }
+
+    private fun currentColor() =
+        if (canvasView.mode == IconCanvasView.Mode.TEXT) canvasView.textColor else canvasView.brushColor
+
+    private fun setColor(c: Int) {
+        if (canvasView.mode == IconCanvasView.Mode.TEXT) canvasView.textColor = c
+        else canvasView.brushColor = c
+        refreshSwatches()
+    }
+
+    private fun refreshSwatches() {
+        val cur = currentColor()
+        for ((v, c) in swatches) v.background = swatchDrawable(c, c == cur)
+        if (::colorPreview.isInitialized) colorPreview.background = swatchDrawable(cur, true)
+    }
+
+    private fun swatchDrawable(c: Int, selected: Boolean) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(c)
+        if (selected) setStroke(dp(3), Color.rgb(0xC8, 0x10, 0x2E))
+        else setStroke(dp(1), Color.rgb(0xB0, 0xB8, 0xC0))
+    }
+
+    private fun buildPalette(): View {
+        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+        for (c in PALETTE) {
+            val v = View(this)
+            v.setOnClickListener { setColor(c) }
+            row.addView(v, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(8) })
+            swatches.add(v to c)
+        }
+        hs.addView(row)
+        return hs
+    }
+
+    /** Barra de tono para elegir cualquier color, con vista previa. */
+    private fun buildHueBar(): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        colorPreview = View(this)
+        row.addView(colorPreview, LinearLayout.LayoutParams(dp(36), dp(36)))
+        val hue = SeekBar(this).apply {
+            max = 360
+            val colors = IntArray(7) { Color.HSVToColor(floatArrayOf(it * 60f, 0.85f, 0.95f)) }
+            progressDrawable = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
+                cornerRadius = dp(6).toFloat()
+            }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) setColor(Color.HSVToColor(floatArrayOf(p.toFloat(), 0.85f, 0.92f)))
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        row.addView(hue, LinearLayout.LayoutParams(0, dp(28), 1f).apply { leftMargin = dp(8) })
+        return row
+    }
+
+    private fun buildFontRow(): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val fonts = listOf(
+            "Condensada" to Typeface.create("sans-serif-condensed", Typeface.BOLD),
+            "Sans" to Typeface.create("sans-serif", Typeface.BOLD),
+            "Serif" to Typeface.create(Typeface.SERIF, Typeface.BOLD),
+            "Mono" to Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        )
+        for ((name, tf) in fonts) {
+            row.addView(Button(this).apply {
+                text = name
+                isAllCaps = false
+                typeface = tf
+                textSize = 12f
+                setOnClickListener { canvasView.typeface = tf }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        return row
+    }
+
+    private fun sectionTitle(t: String) = TextView(this).apply {
+        text = t
+        textSize = 13f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(Color.rgb(0x1F, 0x29, 0x33))
+        setPadding(0, dp(10), 0, dp(4))
+    }
+
+    private fun focusText() {
+        textInput.requestFocus()
+        getSystemService(InputMethodManager::class.java)?.showSoftInput(textInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun applyIcon() {
+        if (!canvasView.hasContent) {
+            Toast.makeText(this, "El canvas está vacío: escribe o dibuja algo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val bmp = canvasView.export(IconShortcuts.iconSize(this))
+        val r = IconShortcuts.apply(this, pkg, label, bmp)
+        Toast.makeText(this, r.message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+}

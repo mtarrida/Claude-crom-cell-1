@@ -1,0 +1,121 @@
+package com.iconopincel.app
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.Icon
+import java.io.File
+
+/**
+ * Android no permite que una app cambie el icono de OTRA app.
+ * Lo que sí permite es crear en la pantalla de inicio un acceso directo
+ * ("pinned shortcut") con el icono y el nombre que queramos, que abre esa app.
+ *
+ * - Aplicar:   crea (o actualiza si ya existe) el acceso directo con el icono dibujado.
+ * - Restaurar: el mismo acceso directo vuelve a mostrar el icono original de la app
+ *              (conserva su posición en la pantalla de inicio).
+ * - Quitar:    desactiva el acceso directo (el launcher lo elimina o lo atenúa).
+ */
+object IconShortcuts {
+
+    sealed class Result(val message: String) {
+        class Ok(message: String) : Result(message)
+        class Error(message: String) : Result(message)
+    }
+
+    private fun sm(ctx: Context) = ctx.getSystemService(ShortcutManager::class.java)
+
+    fun shortcutId(pkg: String) = "icon_$pkg"
+
+    private fun customFile(ctx: Context, pkg: String): File =
+        File(File(ctx.filesDir, "icons").apply { mkdirs() }, "$pkg.png")
+
+    /** Icono personalizado guardado (el que está aplicado ahora), o null. */
+    fun customIcon(ctx: Context, pkg: String): Bitmap? {
+        val f = customFile(ctx, pkg)
+        return if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+    }
+
+    fun hasCustomIcon(ctx: Context, pkg: String) = customFile(ctx, pkg).exists()
+
+    /** ¿Hay un acceso directo nuestro activo en la pantalla de inicio para esta app? */
+    fun isPinned(ctx: Context, pkg: String): Boolean = try {
+        sm(ctx).pinnedShortcuts.any { it.id == shortcutId(pkg) && it.isEnabled }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Tamaño recomendado de icono para accesos directos (limitado para no exceder el binder). */
+    fun iconSize(ctx: Context): Int {
+        val max = try { sm(ctx).iconMaxWidth } catch (e: Exception) { 256 }
+        return max.coerceIn(192, 384)
+    }
+
+    fun apply(ctx: Context, pkg: String, label: String, icon: Bitmap): Result {
+        val r = pin(ctx, pkg, label, icon, isRestore = false)
+        if (r is Result.Ok) {
+            customFile(ctx, pkg).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        return r
+    }
+
+    fun restore(ctx: Context, pkg: String, label: String, original: Drawable): Result {
+        val size = iconSize(ctx)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        original.setBounds(0, 0, size, size)
+        original.draw(c)
+        val r = pin(ctx, pkg, label, bmp, isRestore = true)
+        if (r is Result.Ok) customFile(ctx, pkg).delete()
+        return r
+    }
+
+    fun remove(ctx: Context, pkg: String): Result {
+        return try {
+            sm(ctx).disableShortcuts(listOf(shortcutId(pkg)), "Acceso directo eliminado")
+            customFile(ctx, pkg).delete()
+            Result.Ok("Acceso directo quitado. Si tu launcher lo deja gris, mantenlo pulsado y elimínalo.")
+        } catch (e: Exception) {
+            Result.Error("No se pudo quitar: ${e.message}")
+        }
+    }
+
+    private fun pin(ctx: Context, pkg: String, label: String, icon: Bitmap, isRestore: Boolean): Result {
+        val manager = sm(ctx)
+        val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
+            ?: return Result.Error("Esta app no se puede abrir desde un acceso directo")
+        launch.action = Intent.ACTION_MAIN
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+
+        val id = shortcutId(pkg)
+        val info = ShortcutInfo.Builder(ctx, id)
+            .setShortLabel(label.ifBlank { pkg })
+            .setLongLabel(label.ifBlank { pkg })
+            .setIcon(Icon.createWithBitmap(icon))
+            .setIntent(launch)
+            .build()
+
+        return try {
+            val existing = manager.pinnedShortcuts.firstOrNull { it.id == id }
+            if (existing != null) {
+                if (!existing.isEnabled) manager.enableShortcuts(listOf(id))
+                manager.updateShortcuts(listOf(info))
+                Result.Ok(if (isRestore) "Icono original restaurado" else "Icono actualizado en la pantalla de inicio")
+            } else {
+                if (!manager.isRequestPinShortcutSupported) {
+                    return Result.Error("Tu launcher no permite añadir accesos directos")
+                }
+                val ok = manager.requestPinShortcut(info, null)
+                if (ok) Result.Ok(if (isRestore) "Añadiendo icono original…" else "Confirma para añadir el icono a la pantalla de inicio")
+                else Result.Error("El launcher rechazó la petición")
+            }
+        } catch (e: Exception) {
+            Result.Error("Error: ${e.message}")
+        }
+    }
+}
