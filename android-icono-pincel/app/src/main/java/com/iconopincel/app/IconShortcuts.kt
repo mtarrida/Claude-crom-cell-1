@@ -94,6 +94,14 @@ object IconShortcuts {
         return r
     }
 
+    /** Actualiza el icono solo si el acceso ya está en la pantalla de inicio (sin pedir nada). */
+    fun updateIfPinned(ctx: Context, id: String, label: String, intent: Intent, icon: Bitmap): Boolean {
+        if (!isPinned(ctx, id)) return false
+        val r = pin(ctx, id, label, intent, icon, isRestore = false)
+        if (r is Result.Ok) save(customFile(ctx, id), icon)
+        return r is Result.Ok
+    }
+
     fun restore(ctx: Context, id: String, label: String, intent: Intent, original: Bitmap): Result {
         val r = pin(ctx, id, label, intent, original, isRestore = true)
         if (r is Result.Ok) customFile(ctx, id).delete()

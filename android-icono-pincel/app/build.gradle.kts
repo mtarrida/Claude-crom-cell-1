@@ -11,8 +11,8 @@ android {
         applicationId = "com.iconopincel.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.0"
+        versionCode = 6
+        versionName = "2.1"
     }
 
     // Clave fija incluida en el proyecto (app personal) para que cada APK nuevo

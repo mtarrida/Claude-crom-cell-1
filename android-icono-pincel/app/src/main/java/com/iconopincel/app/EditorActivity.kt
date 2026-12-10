@@ -76,6 +76,13 @@ class EditorActivity : Activity() {
     private var textFit = TextElement.Fit.NORMAL
     private var textFont = 0
 
+    // Diseño común (vinculado) y capa particular
+    private var sharedId: String? = null
+    private var editingCommon = true
+    private lateinit var layerRow: LinearLayout
+    private lateinit var commonChip: TextView
+    private lateinit var ownChip: TextView
+
     // Deshacer
     private val history = ArrayList<String>()
     private var editingText: Element? = null
@@ -153,11 +160,22 @@ class EditorActivity : Activity() {
         actions.addView(Ui.textButton(this, "Encajar") { canvasView.fit(stretch = false) })
         actions.addView(Ui.textButton(this, "Llenar") { canvasView.fit(stretch = true) })
         zoomBtn = Ui.textButton(this, "100%") { canvasView.resetZoom() }.apply { visibility = View.GONE }
+        actions.addView(Ui.textButton(this, "Clonar") { showClone() })
         actions.addView(zoomBtn)
         actions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         deleteBtn = Ui.textButton(this, "Borrar") { canvasView.deleteSelected() }
         actions.addView(deleteBtn)
         root.addView(actions)
+
+        // ---- Capas (solo con diseño común)
+        layerRow = row().apply { setPadding(0, dp(8), 0, 0) }
+        commonChip = Ui.chip(this, "Común") { switchLayer(true) }
+        ownChip = Ui.chip(this, "Particular") { switchLayer(false) }
+        layerRow.addView(commonChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
+        layerRow.addView(ownChip)
+        layerRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        layerRow.addView(Ui.textButton(this, "Desvincular") { unlinkDesign() }.apply { setTextColor(Ui.MUTED) })
+        root.addView(layerRow)
 
         // ---- Color
         root.addView(buildPalette(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
@@ -236,15 +254,118 @@ class EditorActivity : Activity() {
 
         setContentView(scroll)
 
+        Designs.saveMeta(this, Designs.Meta(targetId, label, target.toUri(Intent.URI_INTENT_SCHEME), pkg))
+
         // Cargar diseño guardado (los iconos se pueden volver a editar)
-        canvasView.load(IconShortcuts.loadDoc(this, targetId))
+        loadLayers()
         setTool(if (canvasView.hasContent) IconCanvasView.Tool.MOVE else IconCanvasView.Tool.TEXT)
         refreshAll()
     }
 
     override fun onPause() {
         super.onPause()
-        if (::canvasView.isInitialized) IconShortcuts.saveDoc(this, targetId, canvasView.toJson())
+        if (::canvasView.isInitialized) saveCurrent()
+    }
+
+    // ------------------------------------------------------------------ capas / clonar
+
+    private fun loadLayers() {
+        sharedId = Designs.sharedId(this, targetId)
+        val sid = sharedId
+        history.clear()
+        if (sid == null) {
+            canvasView.underlay = emptyList()
+            canvasView.overlay = emptyList()
+            canvasView.load(IconShortcuts.loadDoc(this, targetId))
+        } else {
+            val common = Designs.loadShared(this, sid)
+            val own = IconShortcuts.loadDoc(this, targetId)
+            if (editingCommon) {
+                canvasView.underlay = emptyList()
+                canvasView.overlay = Element.listFromJson(own)
+                canvasView.load(common)
+            } else {
+                canvasView.underlay = Element.listFromJson(common)
+                canvasView.overlay = emptyList()
+                canvasView.load(own)
+            }
+        }
+        refreshAll()
+    }
+
+    /** Guarda la capa que se está editando. */
+    private fun saveCurrent() {
+        val json = canvasView.toJson()
+        val sid = sharedId
+        if (sid != null && editingCommon) Designs.saveShared(this, sid, json)
+        else IconShortcuts.saveDoc(this, targetId, json)
+    }
+
+    private fun switchLayer(common: Boolean) {
+        if (common == editingCommon) return
+        saveCurrent()
+        editingCommon = common
+        loadLayers()
+    }
+
+    private fun showClone() {
+        saveCurrent()
+        val cands = Designs.allMeta(this)
+            .filter { it.id != targetId && Designs.hasDesign(this, it.id) }
+            .sortedBy { it.label.lowercase() }
+        if (cands.isEmpty()) { toast("No hay otros iconos diseñados"); return }
+        val size = dp(36)
+        val previews = cands.map { IconShortcuts.customIcon(this, it.id) ?: Designs.render(Designs.layers(this, it.id), size * 2) }
+        val adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = cands.size
+            override fun getItem(p: Int) = cands[p]
+            override fun getItemId(p: Int) = p.toLong()
+            override fun getView(p: Int, cv: View?, parent: ViewGroup?): View {
+                val r = row().apply { setPadding(dp(20), dp(10), dp(20), dp(10)) }
+                r.addView(ImageView(this@EditorActivity).apply {
+                    setImageBitmap(previews[p]); setBackgroundColor(Ui.SOFT)
+                }, LinearLayout.LayoutParams(size, size))
+                r.addView(TextView(this@EditorActivity).apply {
+                    text = cands[p].label; textSize = 16f; setTextColor(Ui.INK); setPadding(dp(14), 0, 0, 0)
+                    if (Designs.sharedId(this@EditorActivity, cands[p].id) != null) append("  ·  común")
+                })
+                return r
+            }
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Clonar de…")
+            .setAdapter(adapter) { _, i -> chooseCloneMode(cands[i]) }
+            .show()
+    }
+
+    private fun chooseCloneMode(m: Designs.Meta) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle(m.label)
+            .setItems(arrayOf("Copia (editar por separado)", "Común (los cambios se aplican a todos)")) { _, which ->
+                if (which == 0) {
+                    checkpoint()
+                    canvasView.load(Designs.mergedJson(this, m.id))
+                    refreshAll()
+                } else {
+                    val sid = Designs.ensureShared(this, m.id)
+                    if (sharedId != null && sharedId != sid) Designs.unlink(this, targetId)
+                    Designs.link(this, targetId, sid)
+                    IconShortcuts.saveDoc(this, targetId, Element.listToJson(emptyList()))
+                    editingCommon = true
+                    loadLayers()
+                }
+            }
+            .show()
+    }
+
+    /** Convierte el diseño común + capa particular en un diseño propio independiente. */
+    private fun unlinkDesign() {
+        saveCurrent()
+        val merged = Designs.mergedJson(this, targetId)
+        Designs.unlink(this, targetId)
+        IconShortcuts.saveDoc(this, targetId, merged)
+        editingCommon = true
+        loadLayers()
     }
 
     // ------------------------------------------------------------------ estado
@@ -267,6 +388,13 @@ class EditorActivity : Activity() {
     private fun refreshAll() {
         val tool = canvasView.tool
         for ((t, c) in toolChips) Ui.setChip(c, t == tool)
+        val sid = sharedId
+        layerRow.visibility = if (sid != null) View.VISIBLE else View.GONE
+        if (sid != null) {
+            commonChip.text = "Común · ${Designs.linkedTargets(this, sid).size}"
+            Ui.setChip(commonChip, editingCommon)
+            Ui.setChip(ownChip, !editingCommon)
+        }
         textPanel.visibility = if (tool == IconCanvasView.Tool.TEXT) View.VISIBLE else View.GONE
         drawPanel.visibility = if (tool == IconCanvasView.Tool.DRAW) View.VISIBLE else View.GONE
         movePanel.visibility = if (tool == IconCanvasView.Tool.MOVE && canvasView.selected is TextElement) View.VISIBLE else View.GONE
@@ -418,9 +546,15 @@ class EditorActivity : Activity() {
             checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 1)
         }
-        IconShortcuts.saveDoc(this, targetId, canvasView.toJson())
+        saveCurrent()
+        Designs.saveMeta(this, Designs.Meta(targetId, label, target.toUri(Intent.URI_INTENT_SCHEME), pkg))
         val bmp = canvasView.export(IconShortcuts.iconSize(this))
-        toast(IconShortcuts.apply(this, targetId, label, target, bmp).message)
+        var msg = IconShortcuts.apply(this, targetId, label, target, bmp).message
+        sharedId?.let { sid ->
+            val n = Designs.propagate(this, sid, targetId)
+            if (n > 0) msg += " · y $n más"
+        }
+        toast(msg)
     }
 
     private fun saveToGallery() {

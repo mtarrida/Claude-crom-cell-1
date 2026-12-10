@@ -30,6 +30,12 @@ class IconCanvasView(context: Context) : View(context) {
         }
 
     val elements = ArrayList<Element>()
+
+    /** Capas fijas (no editables aquí): debajo y encima de los elementos editables. */
+    var underlay: List<Element> = emptyList()
+        set(v) { field = v; contentChanged() }
+    var overlay: List<Element> = emptyList()
+        set(v) { field = v; contentChanged() }
     var selected: Element? = null
         private set
 
@@ -74,7 +80,7 @@ class IconCanvasView(context: Context) : View(context) {
     private var cacheValid = false
     private var cacheExclude: Element? = null
 
-    val hasContent get() = elements.any { it !is TextElement || !it.isBlank }
+    val hasContent get() = (underlay + elements + overlay).any { it !is TextElement || !it.isBlank }
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
@@ -243,7 +249,9 @@ class IconCanvasView(context: Context) : View(context) {
         bmp!!.eraseColor(Color.TRANSPARENT)
         val c = Canvas(bmp)
         applyView(c, w.toFloat())
+        for (e in underlay) e.draw(c, paint)
         for (e in elements) if (e !== exclude) e.draw(c, paint)
+        for (e in overlay) e.draw(c, paint)
         cacheValid = true
         cacheExclude = exclude
     }
@@ -410,7 +418,7 @@ class IconCanvasView(context: Context) : View(context) {
         bmp.eraseColor(Color.TRANSPARENT)
         val c = Canvas(bmp)
         c.scale(size.toFloat(), size.toFloat())
-        for (e in elements) if (e !is TextElement || !e.isBlank) e.draw(c, paint)
+        for (e in underlay + elements + overlay) if (e !is TextElement || !e.isBlank) e.draw(c, paint)
         return bmp
     }
 

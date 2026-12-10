@@ -51,5 +51,6 @@ object ShortcutStore {
     fun delete(ctx: Context, id: String) {
         write(ctx, all(ctx).filter { it.id != id })
         IconShortcuts.deleteFiles(ctx, id)
+        Designs.forget(ctx, id)
     }
 }
