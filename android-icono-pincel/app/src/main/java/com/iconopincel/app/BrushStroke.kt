@@ -15,7 +15,7 @@ import kotlin.math.sqrt
  *  - entrada ligeramente redondeada y salida afilada
  *  - suavizado automático (filtrado + subdivisión de Chaikin)
  */
-class BrushStroke(val color: Int, val baseWidth: Float) {
+class BrushStroke(var color: Int, val baseWidth: Float) {
 
     private val xs = ArrayList<Float>()
     private val ys = ArrayList<Float>()
@@ -41,6 +41,44 @@ class BrushStroke(val color: Int, val baseWidth: Float) {
     fun finish() {
         finished = true
         cachedPaths = null
+    }
+
+    /** Distancia mínima (al cuadrado) de un punto al trazo, en unidades de canvas. */
+    fun distSq(x: Float, y: Float): Float {
+        var best = Float.MAX_VALUE
+        for (i in xs.indices) {
+            val dx = xs[i] - x
+            val dy = ys[i] - y
+            val d = dx * dx + dy * dy
+            if (d < best) best = d
+        }
+        return best
+    }
+
+    fun toJson(): org.json.JSONObject {
+        val t0 = ts.firstOrNull() ?: 0L
+        val ax = org.json.JSONArray(); val ay = org.json.JSONArray(); val at = org.json.JSONArray()
+        for (i in xs.indices) {
+            ax.put(Math.round(xs[i] * 10000.0) / 10000.0)
+            ay.put(Math.round(ys[i] * 10000.0) / 10000.0)
+            at.put(ts[i] - t0)
+        }
+        return org.json.JSONObject().put("color", color).put("w", baseWidth.toDouble())
+            .put("x", ax).put("y", ay).put("t", at)
+    }
+
+    companion object Json {
+        fun fromJson(o: org.json.JSONObject): BrushStroke {
+            val s = BrushStroke(o.optInt("color"), o.optDouble("w", 0.04).toFloat())
+            val ax = o.optJSONArray("x"); val ay = o.optJSONArray("y"); val at = o.optJSONArray("t")
+            if (ax != null && ay != null && at != null) {
+                for (i in 0 until minOf(ax.length(), ay.length(), at.length())) {
+                    s.xs.add(ax.optDouble(i).toFloat()); s.ys.add(ay.optDouble(i).toFloat()); s.ts.add(at.optLong(i))
+                }
+            }
+            s.finished = true
+            return s
+        }
     }
 
     /**
@@ -141,57 +179,55 @@ class BrushStroke(val color: Int, val baseWidth: Float) {
         }
         return result
     }
+}
 
-    companion object {
-        private const val MIN_DIST = 0.0025f
-        private const val SPEED_REF = 0.0035f
+private const val MIN_DIST = 0.0025f
+private const val SPEED_REF = 0.0035f
 
-        private fun ease(t: Float): Float {
-            val c = t.coerceIn(0f, 1f)
-            return c * c * (3 - 2 * c)
-        }
+private fun ease(t: Float): Float {
+    val c = t.coerceIn(0f, 1f)
+    return c * c * (3 - 2 * c)
+}
 
-        private fun smooth(a: FloatArray): FloatArray {
-            if (a.size < 3) return a
-            val r = a.copyOf()
-            for (i in 1 until a.size - 1) r[i] = (a[i - 1] + 2 * a[i] + a[i + 1]) / 4f
-            return r
-        }
+private fun smooth(a: FloatArray): FloatArray {
+    if (a.size < 3) return a
+    val r = a.copyOf()
+    for (i in 1 until a.size - 1) r[i] = (a[i - 1] + 2 * a[i] + a[i + 1]) / 4f
+    return r
+}
 
-        private fun chaikin(x: FloatArray, y: FloatArray, w: FloatArray): Array<FloatArray> {
-            val n = x.size
-            if (n < 3) return arrayOf(x, y, w)
-            val size = 2 * (n - 1) + 2
-            val ox = FloatArray(size); val oy = FloatArray(size); val ow = FloatArray(size)
-            var k = 0
-            ox[k] = x[0]; oy[k] = y[0]; ow[k] = w[0]; k++
-            for (i in 0 until n - 1) {
-                ox[k] = 0.75f * x[i] + 0.25f * x[i + 1]
-                oy[k] = 0.75f * y[i] + 0.25f * y[i + 1]
-                ow[k] = 0.75f * w[i] + 0.25f * w[i + 1]; k++
-                ox[k] = 0.25f * x[i] + 0.75f * x[i + 1]
-                oy[k] = 0.25f * y[i] + 0.75f * y[i + 1]
-                ow[k] = 0.25f * w[i] + 0.75f * w[i + 1]; k++
-            }
-            ox[k] = x[n - 1]; oy[k] = y[n - 1]; ow[k] = w[n - 1]
-            return arrayOf(ox, oy, ow)
-        }
-
-        /** Añade un cuadrilátero forzando orientación horaria (coherente con los círculos CW). */
-        private fun addQuad(
-            p: Path,
-            x0: Float, y0: Float, x1: Float, y1: Float,
-            x2: Float, y2: Float, x3: Float, y3: Float
-        ) {
-            val area = (x0 * y1 - x1 * y0) + (x1 * y2 - x2 * y1) +
-                (x2 * y3 - x3 * y2) + (x3 * y0 - x0 * y3)
-            if (area == 0f) return
-            if (area > 0f) {
-                p.moveTo(x0, y0); p.lineTo(x1, y1); p.lineTo(x2, y2); p.lineTo(x3, y3)
-            } else {
-                p.moveTo(x3, y3); p.lineTo(x2, y2); p.lineTo(x1, y1); p.lineTo(x0, y0)
-            }
-            p.close()
-        }
+private fun chaikin(x: FloatArray, y: FloatArray, w: FloatArray): Array<FloatArray> {
+    val n = x.size
+    if (n < 3) return arrayOf(x, y, w)
+    val size = 2 * (n - 1) + 2
+    val ox = FloatArray(size); val oy = FloatArray(size); val ow = FloatArray(size)
+    var k = 0
+    ox[k] = x[0]; oy[k] = y[0]; ow[k] = w[0]; k++
+    for (i in 0 until n - 1) {
+        ox[k] = 0.75f * x[i] + 0.25f * x[i + 1]
+        oy[k] = 0.75f * y[i] + 0.25f * y[i + 1]
+        ow[k] = 0.75f * w[i] + 0.25f * w[i + 1]; k++
+        ox[k] = 0.25f * x[i] + 0.75f * x[i + 1]
+        oy[k] = 0.25f * y[i] + 0.75f * y[i + 1]
+        ow[k] = 0.25f * w[i] + 0.75f * w[i + 1]; k++
     }
+    ox[k] = x[n - 1]; oy[k] = y[n - 1]; ow[k] = w[n - 1]
+    return arrayOf(ox, oy, ow)
+}
+
+/** Añade un cuadrilátero forzando orientación horaria (coherente con los círculos CW). */
+private fun addQuad(
+    p: Path,
+    x0: Float, y0: Float, x1: Float, y1: Float,
+    x2: Float, y2: Float, x3: Float, y3: Float
+) {
+    val area = (x0 * y1 - x1 * y0) + (x1 * y2 - x2 * y1) +
+        (x2 * y3 - x3 * y2) + (x3 * y0 - x0 * y3)
+    if (area == 0f) return
+    if (area > 0f) {
+        p.moveTo(x0, y0); p.lineTo(x1, y1); p.lineTo(x2, y2); p.lineTo(x3, y3)
+    } else {
+        p.moveTo(x3, y3); p.lineTo(x2, y2); p.lineTo(x1, y1); p.lineTo(x0, y0)
+    }
+    p.close()
 }

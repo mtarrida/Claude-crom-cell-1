@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -21,13 +22,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -45,7 +43,7 @@ class EditorActivity : Activity() {
         private const val REQ_STORAGE = 7
 
         private val PALETTE = intArrayOf(
-            0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF5F6B76.toInt(), 0xFFB8C0C8.toInt(),
+            0xFF111111.toInt(), 0xFFFFFFFF.toInt(), 0xFF6B6B6B.toInt(), 0xFFBDBDBD.toInt(),
             0xFFC8102E.toInt(), 0xFFE8542F.toInt(), 0xFFF2A900.toInt(), 0xFFFFD92E.toInt(),
             0xFF7CB342.toInt(), 0xFF1E8E3E.toInt(), 0xFF00897B.toInt(), 0xFF26C6DA.toInt(),
             0xFF1E88E5.toInt(), 0xFF283593.toInt(), 0xFF7B1FA2.toInt(), 0xFFE91E63.toInt(),
@@ -54,17 +52,34 @@ class EditorActivity : Activity() {
     }
 
     private lateinit var canvasView: IconCanvasView
+    private lateinit var nameInput: EditText
+    private lateinit var textInput: EditText
     private lateinit var textPanel: LinearLayout
     private lateinit var drawPanel: LinearLayout
-    private lateinit var textInput: EditText
-    private lateinit var colorPreview: View
+    private lateinit var movePanel: LinearLayout
+    private lateinit var editTextBtn: TextView
+    private lateinit var deleteBtn: TextView
+    private lateinit var undoBtn: TextView
+    private lateinit var zoomBtn: TextView
+    private val toolChips = HashMap<IconCanvasView.Tool, TextView>()
+    private val fitChips = HashMap<TextElement.Fit, TextView>()
+    private val fontChips = ArrayList<TextView>()
     private val swatches = ArrayList<Pair<View, Int>>()
 
     private var targetId = ""
     private var label = ""
     private var pkg: String? = null
     private lateinit var target: Intent
-    private lateinit var labelInput: EditText
+
+    // Estilo para textos nuevos
+    private var textColor = Ui.INK
+    private var textFit = TextElement.Fit.NORMAL
+    private var textFont = 0
+
+    // Deshacer
+    private val history = ArrayList<String>()
+    private var editingText: Element? = null
+    private var suppressWatcher = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,62 +91,82 @@ class EditorActivity : Activity() {
         } catch (e: Exception) {
             finish(); return
         }
-        title = "Icono: $label"
 
-        val scroll = ScrollView(this)
+        val scroll = ScrollView(this).apply { setBackgroundColor(Ui.BG); isFillViewport = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(24))
+            setPadding(dp(16), dp(8), dp(16), dp(28))
         }
         scroll.addView(root)
 
-        // Cabecera: icono original + nombre
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        val origView = ImageView(this)
+        // ---- Barra superior: volver · icono original · nombre · aplicar
+        val top = row()
+        top.addView(Ui.textButton(this, "←") { finish() }.apply { textSize = 20f })
+        val orig = ImageView(this)
         val savedOrig = IconShortcuts.originalIcon(this, targetId)
-        if (savedOrig != null) origView.setImageBitmap(savedOrig)
-        else pkg?.let { p -> try { origView.setImageDrawable(packageManager.getApplicationIcon(p)) } catch (e: Exception) {} }
-        header.addView(origView, LinearLayout.LayoutParams(dp(40), dp(40)))
-        labelInput = EditText(this).apply {
+        if (savedOrig != null) orig.setImageBitmap(savedOrig)
+        else pkg?.let { p -> try { orig.setImageDrawable(packageManager.getApplicationIcon(p)) } catch (e: Exception) {} }
+        top.addView(orig, LinearLayout.LayoutParams(dp(28), dp(28)).apply { leftMargin = dp(2) })
+        nameInput = EditText(this).apply {
             setText(label)
-            hint = "Nombre bajo el icono"
+            hint = "Nombre"
             setSingleLine()
+            textSize = 17f
+            setTextColor(Ui.INK)
+            setHintTextColor(Ui.MUTED)
+            background = null
+            setPadding(dp(10), dp(6), dp(6), dp(6))
         }
-        header.addView(labelInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
-        root.addView(header)
+        top.addView(nameInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(Ui.pill(this, "Aplicar") { applyIcon() })
+        root.addView(top)
 
-        // Selector de modo
-        val modes = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val rbText = RadioButton(this).apply { id = View.generateViewId(); text = "Texto"; textSize = 16f }
-        val rbDraw = RadioButton(this).apply { id = View.generateViewId(); text = "Dibujo"; textSize = 16f }
-        modes.addView(rbText)
-        modes.addView(rbDraw, RadioGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(24) })
-        root.addView(modes)
-
-        // Canvas cuadrado
+        // ---- Canvas
         canvasView = IconCanvasView(this)
         root.addView(canvasView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8); bottomMargin = dp(10)
+            topMargin = dp(10); bottomMargin = dp(12)
         })
+        canvasView.onBeforeChange = { checkpoint() }
+        canvasView.onSelectionChanged = { onSelection(it) }
+        canvasView.onZoomChanged = { zoomBtn.visibility = if (it) View.VISIBLE else View.GONE }
         canvasView.setOnClickListener {
-            if (canvasView.mode == IconCanvasView.Mode.TEXT) focusText()
+            if (canvasView.tool == IconCanvasView.Tool.TEXT && canvasView.selected == null) focusText()
         }
 
-        // Colores
-        root.addView(sectionTitle("Color"))
-        root.addView(buildPalette())
-        root.addView(buildHueBar())
+        // ---- Herramientas
+        val tools = row()
+        for ((t, name) in listOf(
+            IconCanvasView.Tool.TEXT to "Texto",
+            IconCanvasView.Tool.DRAW to "Pincel",
+            IconCanvasView.Tool.MOVE to "Mover"
+        )) {
+            val c = Ui.chip(this, name) { setTool(t) }
+            toolChips[t] = c
+            tools.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }
+        tools.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        undoBtn = Ui.textButton(this, "↶") { undo() }.apply { textSize = 20f }
+        tools.addView(undoBtn)
+        root.addView(tools)
 
-        // Panel de texto
-        textPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        textInput = EditText(this).apply {
-            hint = "Escribe el texto (Enter = nueva línea)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        val actions = row().apply { setPadding(0, dp(6), 0, 0) }
+        actions.addView(Ui.textButton(this, "Encajar") { canvasView.fit(stretch = false) })
+        actions.addView(Ui.textButton(this, "Llenar") { canvasView.fit(stretch = true) })
+        zoomBtn = Ui.textButton(this, "100%") { canvasView.resetZoom() }.apply { visibility = View.GONE }
+        actions.addView(zoomBtn)
+        actions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        deleteBtn = Ui.textButton(this, "Borrar") { canvasView.deleteSelected() }
+        actions.addView(deleteBtn)
+        root.addView(actions)
+
+        // ---- Color
+        root.addView(buildPalette(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        root.addView(buildHueBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)).apply { topMargin = dp(6) })
+
+        // ---- Panel texto
+        textPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14), 0, 0) }
+        textInput = Ui.field(this, "Texto").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
             isSingleLine = false
             minLines = 2
             maxLines = 6
@@ -139,36 +174,40 @@ class EditorActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) { canvasView.text = s?.toString() ?: "" }
+                override fun afterTextChanged(s: Editable?) { onTextTyped(s?.toString() ?: "") }
             })
         }
-        textPanel.addView(sectionTitle("Texto"))
         textPanel.addView(textInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        textPanel.addView(sectionTitle("Ajuste del texto"))
-        val fit = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val fitOptions = listOf(
-            IconCanvasView.TextFit.NORMAL to "Proporcional (sin deformar)",
-            IconCanvasView.TextFit.SQUARE to "Formato cuadrado: estirar el bloque a todo el canvas",
-            IconCanvasView.TextFit.LINES to "Súper ajuste: cada línea a todo el ancho"
-        )
-        for ((mode, name) in fitOptions) {
-            val rb = RadioButton(this).apply { id = View.generateViewId(); text = name; tag = mode }
-            fit.addView(rb)
-            if (mode == canvasView.textFit) rb.isChecked = true
+        val fits = row().apply { setPadding(0, dp(10), 0, 0) }
+        for ((f, name) in listOf(
+            TextElement.Fit.NORMAL to "Normal",
+            TextElement.Fit.SQUARE to "Cuadrado",
+            TextElement.Fit.LINES to "Líneas"
+        )) {
+            val c = Ui.chip(this, name) { setFit(f) }
+            fitChips[f] = c
+            fits.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
         }
-        fit.setOnCheckedChangeListener { g, checkedId ->
-            (g.findViewById<View>(checkedId)?.tag as? IconCanvasView.TextFit)?.let { canvasView.textFit = it }
+        textPanel.addView(fits)
+        val fonts = row().apply { setPadding(0, dp(8), 0, 0) }
+        for (i in Fonts.names.indices) {
+            val c = Ui.chip(this, "Aa") { setFont(i) }.apply { typeface = Fonts.typeface(i) }
+            fontChips.add(c)
+            fonts.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
         }
-        textPanel.addView(fit)
-        textPanel.addView(buildFontRow())
+        fonts.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        fonts.addView(Ui.textButton(this, "+ Nuevo") { canvasView.select(null); focusText() })
+        textPanel.addView(fonts)
         root.addView(textPanel)
 
-        // Panel de dibujo
-        drawPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        drawPanel.addView(sectionTitle("Grosor del pincel"))
+        // ---- Panel pincel
+        drawPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14), 0, 0) }
+        drawPanel.addView(Ui.label(this, "Grosor"))
         drawPanel.addView(SeekBar(this).apply {
             max = 40
             progress = 12
+            progressTintList = ColorStateList.valueOf(Ui.INK)
+            thumbTintList = ColorStateList.valueOf(Ui.INK)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     canvasView.brushWidth = (p + 2) / 300f
@@ -178,151 +217,117 @@ class EditorActivity : Activity() {
             })
         })
         canvasView.brushWidth = 14 / 300f
-        val drawButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        drawButtons.addView(Button(this).apply { text = "Deshacer"; isAllCaps = false; setOnClickListener { canvasView.undo() } },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        drawButtons.addView(Button(this).apply { text = "Borrar dibujo"; isAllCaps = false; setOnClickListener { canvasView.clearDrawing() } },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        drawPanel.addView(drawButtons)
-        drawPanel.addView(TextView(this).apply {
-            text = "Cada trazo usa el color seleccionado en ese momento. El trazo se suaviza solo."
-            textSize = 12f
-            setTextColor(Color.rgb(0x52, 0x60, 0x6D))
-        })
+        canvasView.brushColor = Ui.INK
         root.addView(drawPanel)
 
-        // Aplicar
-        root.addView(Button(this).apply {
-            text = "Aplicar como icono"
-            isAllCaps = false
-            textSize = 17f
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat(); setColor(Color.rgb(0x1F, 0x29, 0x33))
-            }
-            setOnClickListener { applyIcon() }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(18) })
+        // ---- Panel mover
+        movePanel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
+        editTextBtn = Ui.textButton(this, "Editar texto") { setTool(IconCanvasView.Tool.TEXT); focusText() }
+        movePanel.addView(editTextBtn)
+        root.addView(movePanel)
 
-        // Guardar como imagen: para launchers que permiten cambiar el icono de
-        // cualquier acceso (p. ej. los de artifacts de Claude) con una imagen de la galería.
-        root.addView(Button(this).apply {
-            text = "Guardar imagen en la galería"
-            isAllCaps = false
-            setOnClickListener { saveToGallery() }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) })
-        root.addView(TextView(this).apply {
-            text = "Para accesos que esta app no puede tocar (p. ej. artifacts añadidos por Claude): guarda la imagen y, " +
-                "en tu launcher, mantén pulsado el acceso → Editar → icono → elegir de la galería."
-            textSize = 12f
-            setTextColor(Color.rgb(0x52, 0x60, 0x6D))
-            setPadding(0, dp(4), 0, 0)
+        // ---- Pie
+        root.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        root.addView(Ui.textButton(this, "Guardar imagen") { saveToGallery() }.apply {
+            setTextColor(Ui.MUTED); textSize = 14f
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20)
         })
 
         setContentView(scroll)
 
-        modes.setOnCheckedChangeListener { _, checkedId ->
-            setMode(if (checkedId == rbDraw.id) IconCanvasView.Mode.DRAW else IconCanvasView.Mode.TEXT)
-        }
-        rbText.isChecked = true
-        setMode(IconCanvasView.Mode.TEXT)
+        // Cargar diseño guardado (los iconos se pueden volver a editar)
+        canvasView.load(IconShortcuts.loadDoc(this, targetId))
+        setTool(if (canvasView.hasContent) IconCanvasView.Tool.MOVE else IconCanvasView.Tool.TEXT)
+        refreshAll()
     }
 
-    private fun setMode(mode: IconCanvasView.Mode) {
-        canvasView.mode = mode
-        textPanel.visibility = if (mode == IconCanvasView.Mode.TEXT) View.VISIBLE else View.GONE
-        drawPanel.visibility = if (mode == IconCanvasView.Mode.DRAW) View.VISIBLE else View.GONE
-        if (mode == IconCanvasView.Mode.DRAW) {
-            val imm = getSystemService(InputMethodManager::class.java)
-            imm?.hideSoftInputFromWindow(textInput.windowToken, 0)
-            textInput.clearFocus()
+    override fun onPause() {
+        super.onPause()
+        if (::canvasView.isInitialized) IconShortcuts.saveDoc(this, targetId, canvasView.toJson())
+    }
+
+    // ------------------------------------------------------------------ estado
+
+    private fun setTool(t: IconCanvasView.Tool) {
+        canvasView.tool = t
+        if (t != IconCanvasView.Tool.TEXT) hideKeyboard()
+        refreshAll()
+    }
+
+    private fun onSelection(e: Element?) {
+        if (e is TextElement) {
+            textColor = e.color; textFit = e.fit; textFont = e.font
         }
+        setTextSilently(if (e is TextElement) e.text else "")
+        editingText = null
+        refreshAll()
+    }
+
+    private fun refreshAll() {
+        val tool = canvasView.tool
+        for ((t, c) in toolChips) Ui.setChip(c, t == tool)
+        textPanel.visibility = if (tool == IconCanvasView.Tool.TEXT) View.VISIBLE else View.GONE
+        drawPanel.visibility = if (tool == IconCanvasView.Tool.DRAW) View.VISIBLE else View.GONE
+        movePanel.visibility = if (tool == IconCanvasView.Tool.MOVE && canvasView.selected is TextElement) View.VISIBLE else View.GONE
+        for ((f, c) in fitChips) Ui.setChip(c, f == textFit)
+        for ((i, c) in fontChips.withIndex()) Ui.setChip(c, i == textFont)
+        Ui.setEnabled(deleteBtn, canvasView.selected != null)
+        Ui.setEnabled(undoBtn, history.isNotEmpty())
         refreshSwatches()
     }
 
-    private fun currentColor() =
-        if (canvasView.mode == IconCanvasView.Mode.TEXT) canvasView.textColor else canvasView.brushColor
-
-    private fun setColor(c: Int) {
-        if (canvasView.mode == IconCanvasView.Mode.TEXT) canvasView.textColor = c
-        else canvasView.brushColor = c
-        refreshSwatches()
+    private fun checkpoint() {
+        history.add(canvasView.toJson())
+        if (history.size > 50) history.removeAt(0)
+        if (::undoBtn.isInitialized) Ui.setEnabled(undoBtn, true)
     }
 
-    private fun refreshSwatches() {
-        val cur = currentColor()
-        for ((v, c) in swatches) v.background = swatchDrawable(c, c == cur)
-        if (::colorPreview.isInitialized) colorPreview.background = swatchDrawable(cur, true)
+    private fun undo() {
+        if (history.isEmpty()) return
+        val json = history.removeAt(history.size - 1)
+        canvasView.load(json)
+        refreshAll()
     }
 
-    private fun swatchDrawable(c: Int, selected: Boolean) = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(c)
-        if (selected) setStroke(dp(3), Color.rgb(0xC8, 0x10, 0x2E))
-        else setStroke(dp(1), Color.rgb(0xB0, 0xB8, 0xC0))
+    // ------------------------------------------------------------------ texto
+
+    private fun setTextSilently(t: String) {
+        suppressWatcher = true
+        textInput.setText(t)
+        textInput.setSelection(t.length)
+        suppressWatcher = false
     }
 
-    private fun buildPalette(): View {
-        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
-        for (c in PALETTE) {
-            val v = View(this)
-            v.setOnClickListener { setColor(c) }
-            row.addView(v, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(8) })
-            swatches.add(v to c)
+    private fun onTextTyped(t: String) {
+        if (suppressWatcher) return
+        val sel = canvasView.selected
+        if (sel is TextElement) {
+            if (editingText !== sel) { checkpoint(); editingText = sel }
+            sel.text = t
+            canvasView.contentChanged()
+        } else if (t.isNotEmpty()) {
+            checkpoint()
+            val e = TextElement(t, textColor, textFit, textFont)
+            canvasView.add(e)
+            canvasView.select(e)
+            editingText = e
+            // select() vacía el campo: recuperar lo escrito
+            setTextSilently(t)
         }
-        hs.addView(row)
-        return hs
+        Ui.setEnabled(deleteBtn, canvasView.selected != null)
     }
 
-    /** Barra de tono para elegir cualquier color, con vista previa. */
-    private fun buildHueBar(): View {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        colorPreview = View(this)
-        row.addView(colorPreview, LinearLayout.LayoutParams(dp(36), dp(36)))
-        val hue = SeekBar(this).apply {
-            max = 360
-            val colors = IntArray(7) { Color.HSVToColor(floatArrayOf(it * 60f, 0.85f, 0.95f)) }
-            progressDrawable = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
-                cornerRadius = dp(6).toFloat()
-            }
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) setColor(Color.HSVToColor(floatArrayOf(p.toFloat(), 0.85f, 0.92f)))
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        row.addView(hue, LinearLayout.LayoutParams(0, dp(28), 1f).apply { leftMargin = dp(8) })
-        return row
+    private fun setFit(f: TextElement.Fit) {
+        textFit = f
+        (canvasView.selected as? TextElement)?.let { checkpoint(); it.fit = f; canvasView.contentChanged() }
+        refreshAll()
     }
 
-    private fun buildFontRow(): View {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val fonts = listOf(
-            "Condensada" to Typeface.create("sans-serif-condensed", Typeface.BOLD),
-            "Sans" to Typeface.create("sans-serif", Typeface.BOLD),
-            "Serif" to Typeface.create(Typeface.SERIF, Typeface.BOLD),
-            "Mono" to Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        )
-        for ((name, tf) in fonts) {
-            row.addView(Button(this).apply {
-                text = name
-                isAllCaps = false
-                typeface = tf
-                textSize = 12f
-                setOnClickListener { canvasView.typeface = tf }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        return row
-    }
-
-    private fun sectionTitle(t: String) = TextView(this).apply {
-        text = t
-        textSize = 13f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.rgb(0x1F, 0x29, 0x33))
-        setPadding(0, dp(10), 0, dp(4))
+    private fun setFont(i: Int) {
+        textFont = i
+        (canvasView.selected as? TextElement)?.let { checkpoint(); it.font = i; canvasView.contentChanged() }
+        refreshAll()
     }
 
     private fun focusText() {
@@ -330,27 +335,97 @@ class EditorActivity : Activity() {
         getSystemService(InputMethodManager::class.java)?.showSoftInput(textInput, InputMethodManager.SHOW_IMPLICIT)
     }
 
+    private fun hideKeyboard() {
+        getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(textInput.windowToken, 0)
+        textInput.clearFocus()
+    }
+
+    // ------------------------------------------------------------------ color
+
+    private fun currentColor(): Int = canvasView.selected?.color
+        ?: if (canvasView.tool == IconCanvasView.Tool.DRAW) canvasView.brushColor else textColor
+
+    /** Cambia el color del elemento seleccionado y/o el de la herramienta. */
+    private fun setColor(c: Int, record: Boolean = true) {
+        canvasView.selected?.let {
+            if (record) checkpoint()
+            it.color = c
+            canvasView.contentChanged()
+        }
+        when (canvasView.tool) {
+            IconCanvasView.Tool.DRAW -> canvasView.brushColor = c
+            IconCanvasView.Tool.TEXT -> textColor = c
+            IconCanvasView.Tool.MOVE -> {
+                if (canvasView.selected is TextElement) textColor = c
+                if (canvasView.selected is StrokeElement) canvasView.brushColor = c
+            }
+        }
+        refreshSwatches()
+    }
+
+    private fun refreshSwatches() {
+        val cur = currentColor()
+        for ((v, c) in swatches) v.background = swatchDrawable(c, c == cur)
+    }
+
+    private fun swatchDrawable(c: Int, selected: Boolean) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(c)
+        if (selected) setStroke(dp(3), Ui.INK.let { if (c == Ui.INK) Color.rgb(0xBD, 0xBD, 0xBD) else it })
+        else setStroke(dp(1), Ui.LINE)
+    }
+
+    private fun buildPalette(): View {
+        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (c in PALETTE) {
+            val v = View(this)
+            v.setOnClickListener { setColor(c) }
+            r.addView(v, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(8) })
+            swatches.add(v to c)
+        }
+        hs.addView(r)
+        return hs
+    }
+
+    private fun buildHueBar(): View = SeekBar(this).apply {
+        max = 360
+        val colors = IntArray(7) { Color.HSVToColor(floatArrayOf(it * 60f, 0.85f, 0.95f)) }
+        progressDrawable = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
+            cornerRadius = dp(5).toFloat()
+        }
+        thumbTintList = ColorStateList.valueOf(Ui.INK)
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (fromUser) setColor(Color.HSVToColor(floatArrayOf(p.toFloat(), 0.85f, 0.92f)), record = false)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) { if (canvasView.selected != null) checkpoint() }
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+    }
+
+    // ------------------------------------------------------------------ aplicar / guardar
+
     private fun applyIcon() {
         if (!canvasView.hasContent) {
-            Toast.makeText(this, "El canvas está vacío: escribe o dibuja algo", Toast.LENGTH_SHORT).show()
+            toast("El canvas está vacío")
             return
         }
-        val newLabel = labelInput.text.toString().trim().ifEmpty { label }
+        val newLabel = nameInput.text.toString().trim().ifEmpty { label }
         if (newLabel != label && targetId.startsWith("sc_")) ShortcutStore.rename(this, targetId, newLabel)
         label = newLabel
-        title = "Icono: $label"
         if (target.action == Intent.ACTION_CALL &&
             checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 1)
         }
+        IconShortcuts.saveDoc(this, targetId, canvasView.toJson())
         val bmp = canvasView.export(IconShortcuts.iconSize(this))
-        val r = IconShortcuts.apply(this, targetId, label, target, bmp)
-        Toast.makeText(this, r.message, Toast.LENGTH_LONG).show()
+        toast(IconShortcuts.apply(this, targetId, label, target, bmp).message)
     }
 
     private fun saveToGallery() {
         if (!canvasView.hasContent) {
-            Toast.makeText(this, "El canvas está vacío: escribe o dibuja algo", Toast.LENGTH_SHORT).show()
+            toast("El canvas está vacío")
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
@@ -359,7 +434,7 @@ class EditorActivity : Activity() {
             return
         }
         val bmp = canvasView.export(512)
-        val name = (labelInput.text.toString().trim().ifEmpty { label }.ifEmpty { "icono" })
+        val name = (nameInput.text.toString().trim().ifEmpty { label }.ifEmpty { "icono" })
             .replace(Regex("[^\\p{L}\\p{N} _-]"), "") + "_" + System.currentTimeMillis() / 1000
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -379,9 +454,9 @@ class EditorActivity : Activity() {
                 file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/png"), null)
             }
-            Toast.makeText(this, "Guardado en Imágenes/IconoPincel ($name.png)", Toast.LENGTH_LONG).show()
+            toast("Guardado en Imágenes/IconoPincel")
         } catch (e: Exception) {
-            Toast.makeText(this, "No se pudo guardar: ${e.message}", Toast.LENGTH_LONG).show()
+            toast("No se pudo guardar: ${e.message}")
         }
     }
 
@@ -390,5 +465,13 @@ class EditorActivity : Activity() {
         if (requestCode == REQ_STORAGE && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) saveToGallery()
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    // ------------------------------------------------------------------ util
+
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+    private fun dp(v: Int) = Ui.dp(this, v)
 }

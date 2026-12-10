@@ -55,27 +55,26 @@ class MainActivity : Activity() {
     private lateinit var adapter: RowsAdapter
     private lateinit var progress: ProgressBar
     private lateinit var search: EditText
-    private lateinit var tabApps: Button
-    private lateinit var tabSc: Button
+    private lateinit var tabApps: TextView
+    private lateinit var tabSc: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = getString(R.string.app_name)
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), 0)
+            setBackgroundColor(Ui.BG)
+            setPadding(dp(20), dp(20), dp(20), 0)
         }
+        root.addView(Ui.title(this, "Iconos"))
 
-        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tabApps = tabButton("Apps") { tabShortcuts = false; refresh() }
-        tabSc = tabButton("Accesos directos") { tabShortcuts = true; refresh() }
-        tabs.addView(tabApps, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(4) })
-        tabs.addView(tabSc, LinearLayout.LayoutParams(0, dp(44), 1f).apply { leftMargin = dp(4) })
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(14), 0, dp(12)) }
+        tabApps = Ui.chip(this, "Apps") { tabShortcuts = false; refresh() }
+        tabSc = Ui.chip(this, "Accesos") { tabShortcuts = true; refresh() }
+        tabs.addView(tabApps, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+        tabs.addView(tabSc)
         root.addView(tabs)
 
-        search = EditText(this).apply {
-            hint = "Buscar…"
+        search = Ui.field(this, "Buscar").apply {
             setSingleLine()
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -94,6 +93,10 @@ class MainActivity : Activity() {
         val list = ListView(this).apply {
             adapter = this@MainActivity.adapter
             divider = null
+            selector = android.graphics.drawable.ColorDrawable(Ui.SOFT)
+            isVerticalScrollBarEnabled = false
+            setPadding(0, dp(8), 0, 0)
+            clipToPadding = false
             setOnItemClickListener { _, _, pos, _ -> onRowClick(rows[pos]) }
             setOnItemLongClickListener { _, _, pos, _ -> onRowLongClick(rows[pos]) }
         }
@@ -109,20 +112,9 @@ class MainActivity : Activity() {
         if (::adapter.isInitialized) refresh()
     }
 
-    private fun tabButton(t: String, onClick: () -> Unit) = Button(this).apply {
-        text = t
-        isAllCaps = false
-        setOnClickListener { onClick() }
-    }
-
     private fun styleTabs() {
-        for ((b, sel) in listOf(tabApps to !tabShortcuts, tabSc to tabShortcuts)) {
-            b.background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(if (sel) Color.rgb(0x1F, 0x29, 0x33) else Color.rgb(0xE6, 0xE9, 0xEC))
-            }
-            b.setTextColor(if (sel) Color.WHITE else Color.rgb(0x1F, 0x29, 0x33))
-        }
+        Ui.setChip(tabApps, !tabShortcuts)
+        Ui.setChip(tabSc, tabShortcuts)
     }
 
     private fun loadData() {
@@ -160,21 +152,16 @@ class MainActivity : Activity() {
         fun match(s: String) = q.isEmpty() || s.lowercase().contains(q)
         val out = ArrayList<Row>()
         if (!tabShortcuts) {
-            out.add(Row.Info("Elige una app, dibuja o escribe su icono y aplícalo. Se crea un acceso directo con tu icono: " +
-                "quita el icono original de la pantalla de inicio (mantener pulsado → Quitar, no desinstalar)."))
             out.addAll(allApps.filter { match(it.label) }
                 .sortedByDescending { IconShortcuts.hasCustomIcon(this, IconShortcuts.appId(it.pkg)) }
                 .map { Row.App(it) })
         } else {
             val saved = ShortcutStore.all(this).filter { match(it.label) }
-            out.add(Row.Header("Mis accesos directos"))
-            if (saved.isEmpty()) out.add(Row.Info("Aún no hay ninguno. Crea uno abajo. (Mantén pulsado uno para renombrarlo u olvidarlo.)"))
-            out.addAll(saved.map { Row.Saved(it) })
-            out.add(Row.Header("Crear acceso directo"))
-            out.add(Row.Info("Android no deja leer los accesos directos que ya hay en la pantalla de inicio; " +
-                "créalos aquí de nuevo desde la app correspondiente y luego personaliza su icono."))
-            out.add(Row.Info("Accesos de Claude (artifacts) u otras webs: en Claude pulsa Compartir en el artifact y elige " +
-                "Icono Pincel, o copia su enlace y usa \"Enlace web\". Después quita el acceso antiguo de la pantalla de inicio."))
+            if (saved.isNotEmpty()) {
+                out.add(Row.Header("Mis accesos"))
+                out.addAll(saved.map { Row.Saved(it) })
+            }
+            out.add(Row.Header("Nuevo"))
             if (match("enlace web url claude artifact")) out.add(Row.Web)
             out.addAll(providers.filter { match(it.label) || match(it.appLabel) }.map { Row.Prov(it) })
         }
@@ -345,11 +332,11 @@ class MainActivity : Activity() {
     }
 
     /** Icono "original" para enlaces web: inicial sobre un círculo. */
-    private fun letterIcon(label: String): Bitmap {
+    private fun letterIcon(label: String, bg: Int = Color.rgb(0x1E, 0x88, 0xE5)): Bitmap {
         val size = IconShortcuts.iconSize(this)
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0x1E, 0x88, 0xE5) }
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg }
         c.drawCircle(size / 2f, size / 2f, size * 0.46f, p)
         p.color = Color.WHITE
         p.textSize = size * 0.5f
@@ -370,26 +357,21 @@ class MainActivity : Activity() {
 
     private fun restoreDialog(id: String, label: String, intent: Intent?, original: () -> Bitmap?) {
         AlertDialog.Builder(this)
-            .setTitle("Restaurar icono de $label")
-            .setMessage("El acceso directo volverá a mostrar el icono original, en el mismo sitio.\n\n" +
-                "También puedes quitar el acceso directo por completo.")
-            .setPositiveButton("Restaurar original") { _, _ ->
-                val o = original()
-                if (intent == null || o == null) toast("No se encontró el icono original")
-                else show(IconShortcuts.restore(this, id, label, intent, o))
+            .setTitle(label)
+            .setItems(arrayOf("Restaurar icono original", "Quitar acceso")) { _, which ->
+                if (which == 0) {
+                    val o = original()
+                    if (intent == null || o == null) toast("Sin icono original")
+                    else show(IconShortcuts.restore(this, id, label, intent, o))
+                } else show(IconShortcuts.remove(this, id))
                 refresh()
             }
-            .setNeutralButton("Quitar acceso") { _, _ ->
-                show(IconShortcuts.remove(this, id))
-                refresh()
-            }
-            .setNegativeButton("Cancelar", null)
             .show()
     }
 
     private fun show(r: IconShortcuts.Result) = toast(r.message)
-    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+    private fun dp(v: Int) = Ui.dp(this, v)
 
     // ------------------------------------------------------------------ lista
 
@@ -408,17 +390,11 @@ class MainActivity : Activity() {
             val r = rows[position]
             if (r is Row.Header || r is Row.Info) {
                 val tv = (convertView as? TextView) ?: TextView(this@MainActivity)
-                if (r is Row.Header) {
-                    tv.text = r.text; tv.textSize = 15f
-                    tv.setTypeface(null, Typeface.BOLD)
-                    tv.setTextColor(Color.rgb(0x1F, 0x29, 0x33))
-                    tv.setPadding(0, dp(14), 0, dp(4))
-                } else if (r is Row.Info) {
-                    tv.text = r.text; tv.textSize = 12.5f
-                    tv.setTypeface(null, Typeface.NORMAL)
-                    tv.setTextColor(Color.rgb(0x52, 0x60, 0x6D))
-                    tv.setPadding(0, dp(4), 0, dp(6))
-                }
+                tv.text = if (r is Row.Header) r.text else (r as Row.Info).text
+                tv.textSize = 12f
+                tv.letterSpacing = 0.04f
+                tv.setTextColor(Ui.MUTED)
+                tv.setPadding(0, dp(18), 0, dp(6))
                 return tv
             }
             val h = (convertView?.tag as? Holder) ?: Holder()
@@ -451,13 +427,13 @@ class MainActivity : Activity() {
                     h.name.text = r.p.label
                     if (r.p.appLabel.isNotEmpty() && r.p.appLabel != r.p.label) {
                         h.status.text = r.p.appLabel
-                        h.status.setTextColor(Color.rgb(0x52, 0x60, 0x6D))
+                        h.status.setTextColor(Ui.MUTED)
                         h.status.visibility = View.VISIBLE
                     }
                 }
                 Row.Web -> {
-                    h.icon.setImageBitmap(webIcon ?: letterIcon("🌐").also { webIcon = it })
-                    h.name.text = "Enlace web (URL)"
+                    h.icon.setImageBitmap(webIcon ?: letterIcon("↗", Ui.INK).also { webIcon = it })
+                    h.name.text = "Enlace web"
                 }
                 else -> {}
             }
@@ -471,17 +447,6 @@ class MainActivity : Activity() {
                 h.custom.visibility = View.VISIBLE
                 h.custom.setImageBitmap(IconShortcuts.customIcon(this@MainActivity, id))
             }
-            val st = when {
-                custom && pinned -> "Icono personalizado aplicado"
-                custom -> "Icono personalizado (acceso no encontrado)"
-                pinned -> "Acceso directo con icono original"
-                else -> ""
-            }
-            if (st.isNotEmpty()) {
-                h.status.text = st
-                h.status.setTextColor(Color.rgb(0xC8, 0x10, 0x2E))
-                h.status.visibility = View.VISIBLE
-            }
             if (custom || pinned) {
                 h.restore.visibility = View.VISIBLE
                 h.restore.setOnClickListener { onRestore() }
@@ -493,26 +458,29 @@ class MainActivity : Activity() {
         val row = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(dp(2), dp(10), 0, dp(10))
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
         val icon = ImageView(this@MainActivity)
-        val custom = ImageView(this@MainActivity).apply { setBackgroundColor(Color.rgb(0xEE, 0xEE, 0xEE)) }
+        val custom = ImageView(this@MainActivity)
         val name = TextView(this@MainActivity).apply {
-            textSize = 16f; setTextColor(Color.rgb(0x1F, 0x29, 0x33)); setTypeface(typeface, Typeface.BOLD)
+            textSize = 16f; setTextColor(Ui.INK); setSingleLine()
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val status = TextView(this@MainActivity).apply { textSize = 12f }
-        val restore = Button(this@MainActivity).apply { text = "Restaurar"; isAllCaps = false; isFocusable = false }
+        val status = TextView(this@MainActivity).apply { textSize = 12f; setSingleLine() }
+        val restore = Ui.textButton(this@MainActivity, "↺") {}.apply {
+            textSize = 18f; setTextColor(Ui.MUTED); isFocusable = false
+        }
 
         init {
-            row.addView(icon, LinearLayout.LayoutParams(dp(44), dp(44)))
-            row.addView(custom, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(6) })
+            row.addView(icon, LinearLayout.LayoutParams(dp(40), dp(40)))
             val texts = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), 0, dp(8), 0)
+                setPadding(dp(14), 0, dp(8), 0)
                 addView(name); addView(status)
             }
             row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(custom, LinearLayout.LayoutParams(dp(32), dp(32)))
             row.addView(restore)
             row.tag = this
         }

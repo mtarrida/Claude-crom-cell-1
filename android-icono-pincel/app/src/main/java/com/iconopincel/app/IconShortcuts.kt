@@ -47,9 +47,15 @@ object IconShortcuts {
     fun originalIcon(ctx: Context, id: String): Bitmap? = load(originalFile(ctx, id))
     fun saveOriginalIcon(ctx: Context, id: String, bmp: Bitmap) = save(originalFile(ctx, id), bmp)
 
+    /** Diseño editable (trazos y textos) guardado para este destino. */
+    private fun docFile(ctx: Context, id: String) = File(dir(ctx), "doc_$id.json")
+    fun loadDoc(ctx: Context, id: String): String? = docFile(ctx, id).let { if (it.exists()) it.readText() else null }
+    fun saveDoc(ctx: Context, id: String, json: String) = docFile(ctx, id).writeText(json)
+
     fun deleteFiles(ctx: Context, id: String) {
         customFile(ctx, id).delete()
         originalFile(ctx, id).delete()
+        docFile(ctx, id).delete()
     }
 
     private fun load(f: File): Bitmap? = if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
