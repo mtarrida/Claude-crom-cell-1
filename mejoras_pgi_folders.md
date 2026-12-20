@@ -2,3 +2,9 @@
 
 - **Posición del panel de pines (posibilidad):** que el panel de pines pueda quedar en la parte izquierda de la ventana, justo a la derecha del panel de proyectos.
 - **Lógica general de paneles:** los paneles se van acumulando a la izquierda. La parte derecha queda, en general, para el explorador y otros canvas.
+- **Panel de chat con IA (ahora muy a la derecha):**
+  - Desactivado por defecto, con todos sus scripts relacionados. Solo visible para el usuario creador del aplicativo.
+  - Pasa a ser un plugin aparte, que se instala quien lo quiera o quien tenga un servicio de IA que le da su empresa. Se preparará un módulo para conectarlo con ese servicio.
+  - El plugin detecta las sesiones abiertas de Claude Code o Codex, y el usuario elige una.
+  - **Agente Trabaja:** su workspace va en la carpeta de instalación del programa, con acceso al contenido de PGI Folders (sobre todo las carpetas de ultratags) para tener contexto.
+  - Al invocar Agente Trabaja, si el workspace no existe, se crea antes de conectar. Una vez creado, queda marcado y no se vuelve a preguntar; se conecta directamente.
