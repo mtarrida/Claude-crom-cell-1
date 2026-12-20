@@ -8,3 +8,7 @@
   - El plugin detecta las sesiones abiertas de Claude Code o Codex, y el usuario elige una.
   - **Agente Trabaja:** su workspace va en la carpeta de instalación del programa, con acceso al contenido de PGI Folders (sobre todo las carpetas de ultratags) para tener contexto.
   - Al invocar Agente Trabaja, si el workspace no existe, se crea antes de conectar. Una vez creado, queda marcado y no se vuelve a preguntar; se conecta directamente.
+- **Notas (plugin) y panel de tiles:**
+  - Cada nota es un elemento propio, con varios identificadores (etiquetas).
+  - Con el plugin de notas instalado, el panel de tiles (UltraTiles) filtra tanto ultratags como notas.
+  - Con el canvas dividido entre explorador y notas del proyecto, al usar los tiles se filtran los dos canvas a la vez.
