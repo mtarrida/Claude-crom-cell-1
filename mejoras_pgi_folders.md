@@ -12,3 +12,6 @@
   - Cada nota es un elemento propio, con varios identificadores (etiquetas).
   - Con el plugin de notas instalado, el panel de tiles (UltraTiles) filtra tanto ultratags como notas.
   - Con el canvas dividido entre explorador y notas del proyecto, al usar los tiles se filtran los dos canvas a la vez.
+  - Las notas van asociadas al proyecto, son de cada usuario y se guardan en la carpeta propia del usuario; en concreto, dentro de la carpeta del plugin de notas.
+  - El programa lee las notas al iniciarse y en todo momento.
+  - Filtrar notas por etiquetas se hace con el panel de UltraTiles, con lógica Y u O.
